@@ -1,825 +1,177 @@
-
-/* ==========================================
-   ABDUL MALIK APARTMENTS
-   Supabase owner dashboard
-========================================== */
-
-// Supabase project configuration
+/* ABDUL MALIK APARTMENTS - Supabase owner dashboard */
 const SUPABASE_URL = "https://qtxfkgbmsrmgmxacwbwd.supabase.co";
 const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_LDZgzxKtQNVPldVuu4QeqQ_MNIeHUzx";
+const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
 
-const db = window.supabase.createClient(
-  SUPABASE_URL,
-  SUPABASE_PUBLISHABLE_KEY
-);
-
-let flats = [];
-let tenants = [];
-let agreements = [];
-let invoices = [];
-let payments = [];
-
-let agreementToEnd = null;
-
-// Helpers
+let currentUser = null, flats = [], tenants = [], agreements = [], invoices = [], payments = [];
 const $ = id => document.getElementById(id);
+const money = n => "Rs. " + Number(n || 0).toLocaleString("en-PK");
+const safe = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#039;"}[c]));
+const dateText = v => v ? new Date(v + "T00:00:00").toLocaleDateString("en-PK") : "—";
+const methodText = v => ({cash:"Cash",bank_transfer:"Bank transfer",jazzcash:"JazzCash",easypaisa:"Easypaisa"}[v] || v);
 
-function money(value) {
-  return "₨" + Number(value || 0).toLocaleString("en-PK");
+function message(text, type="success") {
+  const el = $("appMessage"); el.textContent = text; el.className = "app-message show " + type;
+  window.scrollTo({top:0,behavior:"smooth"}); setTimeout(()=>el.classList.remove("show"),6000);
 }
+function loginMessage(text) { $("loginMessage").textContent = text; }
 
-function safe(value) {
-  return String(value ?? "").replace(/[&<>"']/g, char => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#039;"
-  })[char]);
+async function isAuthorized(user) {
+  const {data,error} = await db.from("admin_users").select("user_id").eq("user_id",user.id).maybeSingle();
+  return !error && !!data;
 }
-
-function showMessage(message, type = "success") {
-  const element = $("appMessage");
-  element.textContent = message;
-  element.className = "message " + type;
-
-  setTimeout(() => {
-    element.textContent = "";
-    element.className = "message";
-  }, 5000);
-}
-
-function showLoginMessage(message, type = "error") {
-  $("loginMessage").textContent = message;
-  $("loginMessage").className = "message " + type;
-}
-
-function dateOnly(date) {
-  if (!date) return "—";
-  return new Date(date + "T00:00:00").toLocaleDateString("en-PK");
-}
-
-function getTenantName(agreement) {
-  return agreement.tenants?.full_name || "Unknown tenant";
-}
-
-function getFlatNumber(agreement) {
-  return agreement.flats?.flat_number ?? "—";
-}
-
-function getActiveAgreementForTenant(tenantId) {
-  return agreements.find(a =>
-    a.tenant_id === tenantId && a.status === "active"
-  );
-}
-
-function getInvoiceRemaining(invoice) {
-  const paid = payments
-    .filter(p => p.invoice_id === invoice.id)
-    .reduce((total, p) => total + Number(p.amount), 0);
-
-  return Math.max(0, Number(invoice.amount_due) - paid);
-}
-
-/* ==========================================
-   AUTHENTICATION
-========================================== */
-
-async function isAuthorized(userId) {
-  const { data, error } = await db
-    .from("admin_users")
-    .select("user_id")
-    .eq("user_id", userId)
-    .maybeSingle();
-
-  if (error) {
-    console.error(error);
-    return false;
-  }
-
-  return !!data;
-}
-
 async function enterDashboard(user) {
-  const authorized = await isAuthorized(user.id);
-
-  if (!authorized) {
-    await db.auth.signOut();
-    $("app").classList.add("hidden");
-    $("loginScreen").classList.remove("hidden");
-    showLoginMessage(
-      "This account is not registered as an authorized owner."
-    );
+  if (!await isAuthorized(user)) {
+    await db.auth.signOut(); currentUser=null;
+    $("app").classList.add("hidden"); $("loginScreen").classList.remove("hidden");
+    loginMessage("This account is not authorized as the property owner. Complete the owner setup SQL first.");
     return;
   }
-
-  $("loginScreen").classList.add("hidden");
-  $("app").classList.remove("hidden");
-
-  $("todayDate").textContent = new Date().toLocaleDateString(
-    "en-PK",
-    { weekday: "long", day: "numeric", month: "long", year: "numeric" }
-  );
-
-  await loadAllData();
+  currentUser=user; $("loginScreen").classList.add("hidden"); $("app").classList.remove("hidden");
+  loginMessage(""); await loadAllData();
 }
-
-$("loginForm").addEventListener("submit", async event => {
-  event.preventDefault();
-
-  const email = $("loginEmail").value.trim();
-  const password = $("loginPassword").value;
-
-  showLoginMessage("Signing in...", "success");
-
-  const { data, error } = await db.auth.signInWithPassword({
-    email,
-    password
-  });
-
-  if (error) {
-    showLoginMessage(error.message);
-    return;
-  }
-
+$("loginForm").addEventListener("submit", async e=>{
+  e.preventDefault(); loginMessage("Signing in...");
+  const {data,error}=await db.auth.signInWithPassword({email:$("email").value.trim(),password:$("password").value});
+  if(error){loginMessage(error.message);return;}
   await enterDashboard(data.user);
 });
-
-$("logoutBtn").addEventListener("click", async () => {
-  await db.auth.signOut();
-  $("app").classList.add("hidden");
-  $("loginScreen").classList.remove("hidden");
+$("logoutButton").addEventListener("click",async()=>{
+  await db.auth.signOut(); currentUser=null; $("app").classList.add("hidden");
+  $("loginScreen").classList.remove("hidden"); $("loginForm").reset();
+});
+db.auth.getSession().then(async ({data,error})=>{
+  if(error){loginMessage(error.message);return;}
+  if(data.session) await enterDashboard(data.session.user);
 });
 
-/* Restore saved login session */
-async function restoreSession() {
-  const { data, error } = await db.auth.getSession();
+function openPage(name){
+  document.querySelectorAll(".page").forEach(p=>p.classList.remove("active"));
+  document.querySelectorAll(".nav-link").forEach(b=>b.classList.toggle("active",b.dataset.page===name));
+  $(name+"Page")?.classList.add("active");
+  $("pageTitle").textContent=({dashboard:"Dashboard",tenants:"Tenants",flats:"Apartments",agreements:"Agreements",payments:"Payments"})[name]||"Dashboard";
+  $("sidebar").classList.remove("open");
+}
+document.querySelectorAll(".nav-link").forEach(b=>b.addEventListener("click",()=>openPage(b.dataset.page)));
+document.querySelectorAll("[data-go]").forEach(b=>b.addEventListener("click",()=>openPage(b.dataset.go)));
+$("menuButton").addEventListener("click",()=>$("sidebar").classList.toggle("open"));
 
-  if (error) {
-    console.error(error);
-    return;
-  }
-
-  if (data.session?.user) {
-    await enterDashboard(data.session.user);
-  }
+async function loadAllData(){
+  try{
+    const q=await Promise.all([
+      db.from("flats").select("*").order("flat_number"),
+      db.from("tenants").select("*").order("created_at",{ascending:false}),
+      db.from("rental_agreements").select("*").order("created_at",{ascending:false}),
+      db.from("rent_invoices").select("*").order("due_date",{ascending:false}),
+      db.from("payments").select("*").order("payment_date",{ascending:false})
+    ]);
+    const failed=q.find(x=>x.error); if(failed) throw failed.error;
+    [flats,tenants,agreements,invoices,payments]=q.map(x=>x.data||[]);
+    renderAll();
+  }catch(e){message("Database loading error: "+e.message,"error");}
+}
+function renderAll(){renderDashboard();renderFlats();renderTenants();renderAgreements();renderPayments();populateFlatSelect();populateInvoiceSelect();}
+function flatForAgreement(a){return flats.find(f=>f.id===a?.flat_id);}
+function tenantForAgreement(a){return tenants.find(t=>t.id===a?.tenant_id);}
+function renderDashboard(){
+  $("totalFlats").textContent=flats.length;
+  $("occupiedFlats").textContent=flats.filter(f=>f.status==="occupied").length;
+  $("totalTenants").textContent=tenants.length;
+  $("totalReceived").textContent=money(payments.reduce((s,p)=>s+Number(p.amount),0));
+  $("todayDate").textContent=new Date().toLocaleDateString("en-PK",{day:"numeric",month:"long",year:"numeric"});
+  $("year").textContent=new Date().getFullYear();
+  $("dashboardFlats").innerHTML=flats.map(f=>`<article class="flat-card"><h3>Apartment ${safe(f.flat_number)}</h3><p>Status: <span class="status ${safe(f.status)}">${safe(f.status)}</span></p><p>Monthly rent: ${money(f.monthly_rent)}</p></article>`).join("")||"No apartments configured.";
+  $("recentPayments").innerHTML=payments.slice(0,5).map(p=>{
+    const inv=invoices.find(i=>i.id===p.invoice_id), a=agreements.find(x=>x.id===inv?.agreement_id), t=tenantForAgreement(a);
+    return `<tr><td>${safe(t?.full_name||"Tenant")}</td><td>${money(p.amount)}</td><td>${dateText(p.payment_date)}</td><td>${safe(methodText(p.payment_method))}</td></tr>`;
+  }).join("")||'<tr><td colspan="4">No payments recorded.</td></tr>';
+}
+function renderFlats(){
+  $("allFlats").innerHTML=flats.map(f=>{
+    const a=agreements.find(x=>x.flat_id===f.id&&x.status==="active"),t=tenantForAgreement(a);
+    return `<article class="flat-card"><h3>Apartment ${safe(f.flat_number)}</h3><p>Status: <span class="status ${safe(f.status)}">${safe(f.status)}</span></p><p>Monthly rent: ${money(f.monthly_rent)}</p><p>Tenant: ${safe(t?.full_name||"No tenant assigned")}</p></article>`;
+  }).join("")||"No apartments found.";
+}
+function populateFlatSelect(){
+  $("flatSelect").innerHTML='<option value="">Select vacant apartment</option>'+flats.filter(f=>f.status==="vacant").map(f=>`<option value="${f.id}">Apartment ${safe(f.flat_number)}</option>`).join("");
+}
+function renderTenants(){
+  $("tenantsTable").innerHTML=tenants.map(t=>{
+    const a=agreements.find(x=>x.tenant_id===t.id&&x.status==="active"),f=flatForAgreement(a);
+    return `<tr><td>${safe(t.full_name)}</td><td>${safe(t.cnic)}</td><td>${safe(t.phone)}</td><td>${f?"Apartment "+safe(f.flat_number):"—"}</td><td>${money(a?.monthly_rent)}</td><td>${a?"Active":"No active agreement"}</td></tr>`;
+  }).join("")||'<tr><td colspan="6">No tenants registered.</td></tr>';
+}
+function renderAgreements(){
+  $("agreementsTable").innerHTML=agreements.map(a=>{
+    const t=tenantForAgreement(a),f=flatForAgreement(a);
+    return `<tr><td>${safe(t?.full_name||"Tenant")}</td><td>${f?"Apartment "+safe(f.flat_number):"—"}</td><td>${money(a.monthly_rent)}</td><td>${dateText(a.start_date)}</td><td>${dateText(a.end_date)}</td><td>${safe(a.status)}</td></tr>`;
+  }).join("")||'<tr><td colspan="6">No agreements registered.</td></tr>';
 }
 
-/* ==========================================
-   LOAD DATABASE DATA
-========================================== */
-
-async function loadAllData() {
-  showMessage("Loading your property records...", "success");
-
-  const results = await Promise.all([
-    db.from("flats").select("*").order("flat_number"),
-    db.from("tenants").select("*").order("created_at", { ascending: false }),
-    db.from("rental_agreements")
-      .select("*, tenants(*), flats(*)")
-      .order("created_at", { ascending: false }),
-    db.from("rent_invoices").select("*").order("due_date", { ascending: false }),
-    db.from("payments").select("*").order("payment_date", { ascending: false })
-  ]);
-
-  const names = ["flats", "tenants", "agreements", "invoices", "payments"];
-
-  for (let i = 0; i < results.length; i++) {
-    if (results[i].error) {
-      console.error(names[i], results[i].error);
-      showMessage(
-        "Could not load " + names[i] + ": " + results[i].error.message,
-        "error"
-      );
-      return;
-    }
-  }
-
-  flats = results[0].data || [];
-  tenants = results[1].data || [];
-  agreements = results[2].data || [];
-  invoices = results[3].data || [];
-  payments = results[4].data || [];
-
-  renderEverything();
-  showMessage("Your records are up to date.", "success");
-}
-
-/* ==========================================
-   NAVIGATION
-========================================== */
-
-function openPage(pageName) {
-  document.querySelectorAll(".page").forEach(page => {
-    page.classList.remove("active-page");
-  });
-
-  document.querySelectorAll(".nav-link").forEach(button => {
-    button.classList.remove("active");
-  });
-
-  const page = $("page-" + pageName);
-
-  if (!page) return;
-
-  page.classList.add("active-page");
-
-  const navButton = document.querySelector(
-    `.nav-link[data-page="${pageName}"]`
-  );
-
-  if (navButton) navButton.classList.add("active");
-
-  const titles = {
-    dashboard: ["Dashboard", "Welcome to your property management portal."],
-    tenants: ["Active Tenants", "Manage your current residents."],
-    former: ["Former Tenants", "View tenants whose rental agreements have ended."],
-    flats: ["Apartments", "Manage your apartment availability."],
-    agreements: ["Rental Agreements", "Review your rental agreement records."],
-    payments: ["Rent Payments", "Record and review rent payments."]
-  };
-
-  $("pageTitle").textContent = titles[pageName][0];
-  $("pageSubtitle").textContent = titles[pageName][1];
-}
-
-$("topNav").addEventListener("click", event => {
-  const button = event.target.closest("[data-page]");
-  if (button) openPage(button.dataset.page);
+$("tenantForm").addEventListener("submit",async e=>{
+  e.preventDefault(); if(!currentUser){message("Please sign in first.","error");return;}
+  const flatId=$("flatSelect").value,rent=Number($("monthlyRent").value),start=$("startDate").value,end=$("endDate").value||null;
+  if(!flatId||rent<=0||!start||(end&&end<start)){message("Check apartment, rent and agreement dates.","error");return;}
+  const selected=flats.find(f=>f.id===flatId); if(!selected||selected.status!=="vacant"){message("That apartment is not vacant.","error");return;}
+  try{
+    const {data:t,error:te}=await db.from("tenants").insert({
+      full_name:$("tenantName").value.trim(),father_name:$("fatherName").value.trim()||null,
+      cnic:$("cnic").value.trim(),phone:$("phone").value.trim(),address:$("tenantAddress").value.trim()||null
+    }).select().single(); if(te)throw te;
+    const {data:a,error:ae}=await db.from("rental_agreements").insert({
+      tenant_id:t.id,flat_id:flatId,monthly_rent:rent,security_deposit:Number($("securityDeposit").value||0),
+      start_date:start,end_date:end,due_day:10,status:"active"
+    }).select().single();
+    if(ae){await db.from("tenants").delete().eq("id",t.id);throw ae;}
+    const month=start.slice(0,7)+"-01", due=start.slice(0,7)+"-10";
+    const {error:ie}=await db.from("rent_invoices").insert({agreement_id:a.id,billing_month:month,due_date:due,amount_due:rent,status:"unpaid"});
+    if(ie)throw ie;
+    const {error:fe}=await db.from("flats").update({status:"occupied",monthly_rent:rent}).eq("id",flatId);
+    if(fe)throw fe;
+    $("tenantForm").reset();$("securityDeposit").value="0";await loadAllData();message("Tenant and agreement saved.");
+  }catch(err){message("Could not save tenant: "+err.message,"error");}
 });
 
-document.querySelectorAll("[data-goto]").forEach(button => {
-  button.addEventListener("click", () => openPage(button.dataset.goto));
-});
-
-/* ==========================================
-   RENDER EVERYTHING
-========================================== */
-
-function renderEverything() {
-  renderDashboard();
-  renderFlats();
-  renderTenantTable();
-  renderFormerTenants();
-  renderAgreements();
-  renderPayments();
-  populateFlatOptions();
-  populateInvoiceOptions();
+function populateInvoiceSelect(){
+  const open=invoices.filter(i=>i.status!=="paid");
+  $("invoiceSelect").innerHTML='<option value="">Select tenant invoice</option>'+open.map(i=>{
+    const a=agreements.find(x=>x.id===i.agreement_id),t=tenantForAgreement(a);
+    const paid=payments.filter(p=>p.invoice_id===i.id).reduce((s,p)=>s+Number(p.amount),0);
+    const balance=Number(i.amount_due)-paid;
+    return `<option value="${i.id}" data-amount="${balance}">${safe(t?.full_name||"Tenant")} · ${money(balance)} · Due ${dateText(i.due_date)}</option>`;
+  }).join("");
 }
-
-function renderDashboard() {
-  const occupied = flats.filter(f => f.status === "occupied").length;
-
-  const activeTenantIds = new Set(
-    agreements
-      .filter(a => a.status === "active")
-      .map(a => a.tenant_id)
-  );
-
-  const totalReceived = payments.reduce(
-    (sum, payment) => sum + Number(payment.amount || 0),
-    0
-  );
-
-  $("totalFlats").textContent = flats.length;
-  $("occupiedFlats").textContent = occupied;
-  $("activeTenants").textContent = activeTenantIds.size;
-  $("totalPayments").textContent = money(totalReceived);
-
-  $("dashboardFlats").innerHTML = flats.slice(0, 12).map(flat => `
-    <div class="flat-card ${flat.status === "occupied" ? "occupied-flat" : "vacant-flat"}">
-      <h4>Flat ${safe(flat.flat_number)}</h4>
-      <span class="status ${safe(flat.status)}">${safe(flat.status)}</span>
-    </div>
-  `).join("") || `<p class="empty-state">No apartments found.</p>`;
-
-  const recent = payments.slice(0, 5);
-
-  $("recentPayments").innerHTML = recent.map(payment => {
-    const invoice = invoices.find(i => i.id === payment.invoice_id);
-    const agreement = agreements.find(a => a.id === invoice?.agreement_id);
-
-    return `
-      <div class="history-row">
-        <strong>${safe(getTenantName(agreement || {}))}</strong>
-        <span style="float:right">${money(payment.amount)}</span>
-        <p class="muted">${dateOnly(payment.payment_date)}</p>
-      </div>
-    `;
-  }).join("") || `<p class="empty-state">No payments recorded yet.</p>`;
-}
-
-/* ==========================================
-   APARTMENTS
-========================================== */
-
-function renderFlats() {
-  $("allFlats").innerHTML = flats.map(flat => {
-    const agreement = agreements.find(a =>
-      a.flat_id === flat.id && a.status === "active"
-    );
-
-    return `
-      <article class="flat-card ${flat.status === "occupied" ? "occupied-flat" : "vacant-flat"}">
-        <h4>Apartment ${safe(flat.flat_number)}</h4>
-        <span class="status ${safe(flat.status)}">${safe(flat.status)}</span>
-        <p>Monthly Rent: ${money(agreement?.monthly_rent || flat.monthly_rent)}</p>
-        <p>Tenant: ${agreement ? safe(getTenantName(agreement)) : "No active tenant"}</p>
-      </article>
-    `;
-  }).join("") || `<p class="empty-state">No apartments registered.</p>`;
-}
-
-function populateFlatOptions() {
-  const available = flats.filter(f => f.status === "vacant");
-
-  $("tenantFlat").innerHTML =
-    `<option value="">Select vacant apartment</option>` +
-    available.map(flat => `
-      <option value="${flat.id}">Apartment ${safe(flat.flat_number)}</option>
-    `).join("");
-}
-
-/* ==========================================
-   ACTIVE TENANTS
-========================================== */
-
-function renderTenantTable() {
-  const activeAgreements = agreements.filter(a => a.status === "active");
-
-  $("tenantTable").innerHTML = activeAgreements.map(agreement => {
-    const tenant = agreement.tenants || {};
-
-    return `
-      <tr>
-        <td><strong>${safe(tenant.full_name)}</strong><br>
-          <small>${safe(tenant.cnic || "")}</small>
-        </td>
-        <td>Flat ${safe(getFlatNumber(agreement))}</td>
-        <td>${safe(tenant.phone)}</td>
-        <td>${money(agreement.monthly_rent)}</td>
-        <td>${dateOnly(agreement.start_date)}</td>
-        <td>
-          <div class="action-buttons">
-            <button class="small-btn history-btn"
-              data-history="${agreement.tenant_id}">History</button>
-            <button class="small-btn end-btn"
-              data-end="${agreement.id}">End Tenancy</button>
-          </div>
-        </td>
-      </tr>
-    `;
-  }).join("") || `
-    <tr><td colspan="6" class="empty-state">No active tenants found.</td></tr>
-  `;
-}
-
-$("tenantTable").addEventListener("click", event => {
-  const endButton = event.target.closest("[data-end]");
-  const historyButton = event.target.closest("[data-history]");
-
-  if (endButton) {
-    openEndTenancy(endButton.dataset.end);
-  }
-
-  if (historyButton) {
-    openTenantHistory(historyButton.dataset.history);
-  }
+$("invoiceSelect").addEventListener("change",()=>{
+  const op=$("invoiceSelect").selectedOptions[0];if(op?.dataset.amount)$("paymentAmount").value=op.dataset.amount;
 });
-
-/* Add tenant form visibility */
-$("showTenantForm").addEventListener("click", () => {
-  $("tenantForm").classList.toggle("hidden");
+$("paymentDate").value=new Date().toISOString().slice(0,10);
+$("paymentForm").addEventListener("submit",async e=>{
+  e.preventDefault();if(!currentUser){message("Please sign in first.","error");return;}
+  const invoiceId=$("invoiceSelect").value,amount=Number($("paymentAmount").value),date=$("paymentDate").value,method=$("paymentMethod").value;
+  const inv=invoices.find(i=>i.id===invoiceId);if(!inv||amount<=0||!date||!method){message("Complete all payment fields.","error");return;}
+  const previous=payments.filter(p=>p.invoice_id===invoiceId).reduce((s,p)=>s+Number(p.amount),0),balance=Number(inv.amount_due)-previous;
+  if(amount>balance){message("Amount is greater than remaining balance "+money(balance),"error");return;}
+  try{
+    const {error:pe}=await db.from("payments").insert({invoice_id:invoiceId,amount,payment_date:date,payment_method:method,transaction_reference:$("transactionReference").value.trim()||null,notes:$("paymentNotes").value.trim()||null,recorded_by:currentUser.id});
+    if(pe)throw pe;
+    const status=previous+amount>=Number(inv.amount_due)?"paid":"partially_paid";
+    const {error:ue}=await db.from("rent_invoices").update({status}).eq("id",invoiceId);if(ue)throw ue;
+    $("paymentForm").reset();$("paymentDate").value=new Date().toISOString().slice(0,10);
+    await loadAllData();message("Payment recorded successfully.");
+  }catch(err){message("Could not record payment: "+err.message,"error");}
 });
-
-$("cancelTenantForm").addEventListener("click", () => {
-  $("tenantForm").classList.add("hidden");
-  $("tenantForm").reset();
-});
-
-/* Save tenant and agreement */
-$("tenantForm").addEventListener("submit", async event => {
-  event.preventDefault();
-
-  const flatId = $("tenantFlat").value;
-
-  if (!flatId) {
-    showMessage("Please select a vacant apartment.", "error");
-    return;
-  }
-
-  const selectedFlat = flats.find(f => f.id === flatId);
-
-  if (!selectedFlat || selectedFlat.status !== "vacant") {
-    showMessage("This apartment is no longer vacant. Refresh and try again.", "error");
-    return;
-  }
-
-  const startDate = $("agreementStart").value;
-  const endDate = $("agreementEnd").value;
-
-  if (endDate && endDate < startDate) {
-    showMessage("Agreement end date cannot be before start date.", "error");
-    return;
-  }
-
-  const tenantData = {
-    full_name: $("tenantName").value.trim(),
-    father_name: $("fatherName").value.trim(),
-    cnic: $("tenantCnic").value.trim(),
-    phone: $("tenantPhone").value.trim(),
-    address: $("currentAddress").value.trim()
-  };
-
-  const { data: tenant, error: tenantError } = await db
-    .from("tenants")
-    .insert(tenantData)
-    .select()
-    .single();
-
-  if (tenantError) {
-    showMessage("Tenant could not be saved: " + tenantError.message, "error");
-    return;
-  }
-
-  const rent = Number($("monthlyRent").value);
-  const deposit = Number($("securityDeposit").value || 0);
-
-  const { data: agreement, error: agreementError } = await db
-    .from("rental_agreements")
-    .insert({
-      tenant_id: tenant.id,
-      flat_id: flatId,
-      monthly_rent: rent,
-      security_deposit: deposit,
-      start_date: startDate,
-      end_date: endDate || null,
-      due_day: 10,
-      status: "active"
-    })
-    .select()
-    .single();
-
-  if (agreementError) {
-    showMessage(
-      "Tenant saved, but agreement could not be saved. Contact your database administrator before retrying. " + agreementError.message,
-      "error"
-    );
-    return;
-  }
-
-  const { error: flatError } = await db
-    .from("flats")
-    .update({ status: "occupied", monthly_rent: rent })
-    .eq("id", flatId);
-
-  if (flatError) {
-    showMessage(
-      "Agreement saved, but apartment status could not be updated: " + flatError.message,
-      "error"
-    );
-    return;
-  }
-
-  $("tenantForm").reset();
-  $("tenantForm").classList.add("hidden");
-
-  showMessage("Tenant and rental agreement saved successfully.");
-  await loadAllData();
-});
-
-/* ==========================================
-   END TENANCY / ARCHIVE TENANT
-========================================== */
-
-function openEndTenancy(agreementId) {
-  const agreement = agreements.find(a => a.id === agreementId);
-
-  if (!agreement) return;
-
-  agreementToEnd = agreementId;
-
-  $("endTenancyText").textContent =
-    `You are ending the tenancy of ${getTenantName(agreement)} in Apartment ${getFlatNumber(agreement)}.`;
-
-  $("endTenancyModal").classList.remove("hidden");
+function renderPayments(){
+  $("paymentsTable").innerHTML=payments.map(p=>{
+    const inv=invoices.find(i=>i.id===p.invoice_id),a=agreements.find(x=>x.id===inv?.agreement_id),t=tenantForAgreement(a);
+    return `<tr><td>${safe(t?.full_name||"Tenant")}</td><td>${money(p.amount)}</td><td>${dateText(p.payment_date)}</td><td>${safe(methodText(p.payment_method))}</td><td><button class="table-action" data-receipt="${p.id}">WhatsApp receipt</button></td></tr>`;
+  }).join("")||'<tr><td colspan="5">No payments recorded.</td></tr>';
+  document.querySelectorAll("[data-receipt]").forEach(b=>b.addEventListener("click",()=>sendReceipt(b.dataset.receipt)));
 }
-
-$("cancelEndTenancy").addEventListener("click", () => {
-  agreementToEnd = null;
-  $("endTenancyModal").classList.add("hidden");
-});
-
-$("confirmEndTenancy").addEventListener("click", async () => {
-  if (!agreementToEnd) return;
-
-  const agreement = agreements.find(a => a.id === agreementToEnd);
-
-  if (!agreement) return;
-
-  const button = $("confirmEndTenancy");
-  button.disabled = true;
-  button.textContent = "Updating...";
-
-  // First end the agreement. Old tenant, invoice and payment records remain.
-  const { error: agreementError } = await db
-    .from("rental_agreements")
-    .update({ status: "ended" })
-    .eq("id", agreementToEnd)
-    .eq("status", "active");
-
-  if (agreementError) {
-    showMessage("Could not end tenancy: " + agreementError.message, "error");
-    button.disabled = false;
-    button.textContent = "Yes, End Tenancy";
-    return;
-  }
-
-  // Check whether this apartment has another active agreement.
-  const { data: otherAgreements, error: checkError } = await db
-    .from("rental_agreements")
-    .select("id")
-    .eq("flat_id", agreement.flat_id)
-    .eq("status", "active");
-
-  if (checkError) {
-    showMessage(
-      "Agreement ended, but apartment status needs checking: " + checkError.message,
-      "error"
-    );
-    button.disabled = false;
-    button.textContent = "Yes, End Tenancy";
-    $("endTenancyModal").classList.add("hidden");
-    agreementToEnd = null;
-    await loadAllData();
-    return;
-  }
-
-  if (!otherAgreements || otherAgreements.length === 0) {
-    const { error: flatError } = await db
-      .from("flats")
-      .update({ status: "vacant" })
-      .eq("id", agreement.flat_id);
-
-    if (flatError) {
-      showMessage(
-        "Agreement ended, but flat status could not be updated: " + flatError.message,
-        "error"
-      );
-    }
-  }
-
-  $("endTenancyModal").classList.add("hidden");
-  agreementToEnd = null;
-
-  button.disabled = false;
-  button.textContent = "Yes, End Tenancy";
-
-  showMessage("Tenancy ended. Tenant history and payment records are preserved.");
-  await loadAllData();
-});
-
-/* ==========================================
-   FORMER TENANTS
-========================================== */
-
-function renderFormerTenants() {
-  const formerAgreements = agreements.filter(a => a.status === "ended");
-
-  $("formerTenantTable").innerHTML = formerAgreements.map(agreement => `
-    <tr>
-      <td><strong>${safe(getTenantName(agreement))}</strong></td>
-      <td>Flat ${safe(getFlatNumber(agreement))}</td>
-      <td>${money(agreement.monthly_rent)}</td>
-      <td>${dateOnly(agreement.start_date)}</td>
-      <td>${dateOnly(agreement.end_date)}</td>
-      <td>
-        <button class="small-btn history-btn"
-          data-former-history="${agreement.tenant_id}">View History</button>
-      </td>
-    </tr>
-  `).join("") || `
-    <tr><td colspan="6" class="empty-state">No former tenants yet.</td></tr>
-  `;
+function sendReceipt(id){
+  const p=payments.find(x=>x.id===id),inv=invoices.find(x=>x.id===p?.invoice_id),a=agreements.find(x=>x.id===inv?.agreement_id),t=tenantForAgreement(a),f=flatForAgreement(a);
+  if(!t?.phone){message("Tenant phone is missing.","error");return;}
+  let phone=t.phone.replace(/\D/g,"");if(phone.startsWith("0"))phone="92"+phone.slice(1);
+  if(!phone.startsWith("92")){message("Check the Pakistani phone number.","error");return;}
+  const msg=["ABDUL MALIK APARTMENTS","RENT PAYMENT RECEIPT","Tenant: "+t.full_name,"Apartment: "+(f?.flat_number||""),"Amount: "+money(p.amount),"Date: "+p.payment_date,"Method: "+methodText(p.payment_method),"Thank you."].join("\n");
+  window.open("https://wa.me/"+phone+"?text="+encodeURIComponent(msg),"_blank","noopener");
 }
-
-$("formerTenantTable").addEventListener("click", event => {
-  const button = event.target.closest("[data-former-history]");
-  if (button) openTenantHistory(button.dataset.formerHistory);
-});
-
-/* ==========================================
-   TENANT PAYMENT HISTORY
-========================================== */
-
-function openTenantHistory(tenantId) {
-  const tenant = tenants.find(t => t.id === tenantId);
-
-  if (!tenant) return;
-
-  const tenantAgreements = agreements.filter(a => a.tenant_id === tenantId);
-
-  const agreementIds = tenantAgreements.map(a => a.id);
-
-  const tenantInvoices = invoices.filter(i =>
-    agreementIds.includes(i.agreement_id)
-  );
-
-  const tenantInvoiceIds = tenantInvoices.map(i => i.id);
-
-  const tenantPayments = payments.filter(p =>
-    tenantInvoiceIds.includes(p.invoice_id)
-  );
-
-  $("historyContent").innerHTML = `
-    <div class="history-row">
-      <strong>${safe(tenant.full_name)}</strong>
-      <p>Phone: ${safe(tenant.phone)}</p>
-      <p>CNIC: ${safe(tenant.cnic)}</p>
-      <p>Address: ${safe(tenant.address || "—")}</p>
-    </div>
-
-    <h3 style="margin-top:20px;color:#101c35">Rental Agreements</h3>
-    ${tenantAgreements.map(a => `
-      <div class="history-row">
-        <strong>Flat ${safe(getFlatNumber(a))}</strong>
-        <p>Rent: ${money(a.monthly_rent)}</p>
-        <p>Start: ${dateOnly(a.start_date)}</p>
-        <p>End: ${dateOnly(a.end_date)}</p>
-        <p>Status: ${safe(a.status)}</p>
-      </div>
-    `).join("") || `<p class="empty-state">No agreements found.</p>`}
-
-    <h3 style="margin-top:20px;color:#101c35">Rent Invoices</h3>
-    ${tenantInvoices.map(i => `
-      <div class="history-row">
-        <strong>${dateOnly(i.billing_month)}</strong>
-        <p>Due: ${money(i.amount_due)}</p>
-        <p>Status: ${safe(i.status)}</p>
-      </div>
-    `).join("") || `<p class="empty-state">No invoices found.</p>`}
-
-    <h3 style="margin-top:20px;color:#101c35">Payments</h3>
-    ${tenantPayments.map(p => `
-      <div class="history-row">
-        <strong>${money(p.amount)}</strong>
-        <p>Date: ${dateOnly(p.payment_date)}</p>
-        <p>Method: ${safe(p.payment_method)}</p>
-        <p>Reference: ${safe(p.transaction_reference || "—")}</p>
-      </div>
-    `).join("") || `<p class="empty-state">No payments found.</p>`}
-  `;
-
-  $("historyModal").classList.remove("hidden");
-}
-
-$("closeHistory").addEventListener("click", () => {
-  $("historyModal").classList.add("hidden");
-});
-
-/* ==========================================
-   AGREEMENTS
-========================================== */
-
-function renderAgreements() {
-  $("agreementTable").innerHTML = agreements.map(a => `
-    <tr>
-      <td><strong>${safe(getTenantName(a))}</strong></td>
-      <td>Flat ${safe(getFlatNumber(a))}</td>
-      <td>${money(a.monthly_rent)}</td>
-      <td>${dateOnly(a.start_date)}</td>
-      <td>${dateOnly(a.end_date)}</td>
-      <td><span class="status ${a.status === "active" ? "occupied" : "ended"}">${safe(a.status)}</span></td>
-    </tr>
-  `).join("") || `
-    <tr><td colspan="6" class="empty-state">No agreements found.</td></tr>
-  `;
-}
-
-/* ==========================================
-   PAYMENTS
-========================================== */
-
-function populateInvoiceOptions() {
-  const unpaid = invoices.filter(i => getInvoiceRemaining(i) > 0);
-
-  $("paymentInvoice").innerHTML =
-    `<option value="">Select unpaid invoice</option>` +
-    unpaid.map(invoice => {
-      const agreement = agreements.find(a => a.id === invoice.agreement_id);
-      const remaining = getInvoiceRemaining(invoice);
-
-      return `
-        <option value="${invoice.id}">
-          ${safe(getTenantName(agreement || {}))} -
-          Flat ${safe(getFlatNumber(agreement || {}))} -
-          Remaining ${money(remaining)}
-        </option>
-      `;
-    }).join("");
-}
-
-$("paymentInvoice").addEventListener("change", () => {
-  const invoice = invoices.find(i => i.id === $("paymentInvoice").value);
-
-  if (invoice) {
-    $("paymentAmount").value = getInvoiceRemaining(invoice);
-  }
-});
-
-$("paymentDate").value = new Date().toISOString().slice(0, 10);
-
-function renderPayments() {
-  $("paymentTable").innerHTML = payments.map(payment => {
-    const invoice = invoices.find(i => i.id === payment.invoice_id);
-    const agreement = agreements.find(a => a.id === invoice?.agreement_id);
-
-    return `
-      <tr>
-        <td>${dateOnly(payment.payment_date)}</td>
-        <td>${safe(getTenantName(agreement || {}))}</td>
-        <td>Flat ${safe(getFlatNumber(agreement || {}))}</td>
-        <td><strong>${money(payment.amount)}</strong></td>
-        <td>${safe(payment.payment_method)}</td>
-        <td>${safe(payment.transaction_reference || "—")}</td>
-      </tr>
-    `;
-  }).join("") || `
-    <tr><td colspan="6" class="empty-state">No payments recorded yet.</td></tr>
-  `;
-}
-
-$("paymentForm").addEventListener("submit", async event => {
-  event.preventDefault();
-
-  const invoiceId = $("paymentInvoice").value;
-  const invoice = invoices.find(i => i.id === invoiceId);
-
-  if (!invoice) {
-    showMessage("Please select an invoice.", "error");
-    return;
-  }
-
-  const amount = Number($("paymentAmount").value);
-  const remaining = getInvoiceRemaining(invoice);
-
-  if (amount <= 0 || amount > remaining) {
-    showMessage(
-      "Payment must be greater than zero and cannot exceed the remaining balance of " + money(remaining),
-      "error"
-    );
-    return;
-  }
-
-  const { data: userData } = await db.auth.getUser();
-
-  const paymentData = {
-    invoice_id: invoiceId,
-    amount,
-    payment_date: $("paymentDate").value,
-    payment_method: $("paymentMethod").value,
-    transaction_reference: $("transactionReference").value.trim() || null,
-    notes: $("paymentNotes").value.trim() || null,
-    recorded_by: userData.user?.id || null
-  };
-
-  const { error } = await db.from("payments").insert(paymentData);
-
-  if (error) {
-    showMessage("Payment could not be saved: " + error.message, "error");
-    return;
-  }
-
-  const newPaid = amount + payments
-    .filter(p => p.invoice_id === invoiceId)
-    .reduce((sum, p) => sum + Number(p.amount), 0);
-
-  const newStatus = newPaid >= Number(invoice.amount_due)
-    ? "paid"
-    : "partially_paid";
-
-  const { error: invoiceError } = await db
-    .from("rent_invoices")
-    .update({ status: newStatus })
-    .eq("id", invoiceId);
-
-  if (invoiceError) {
-    showMessage(
-      "Payment saved, but invoice status could not be updated: " + invoiceError.message,
-      "error"
-    );
-  } else {
-    showMessage("Payment recorded successfully.");
-  }
-
-  $("paymentForm").reset();
-  $("paymentDate").value = new Date().toISOString().slice(0, 10);
-
-  await loadAllData();
-});
-
-/* ==========================================
-   START APPLICATION
-========================================== */
-
-restoreSession();
